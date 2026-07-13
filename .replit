@@ -18,3 +18,9 @@ expertMode = true
 [postMerge]
 path = "scripts/post-merge.sh"
 timeoutMs = 20000
+
+[userenv]
+
+[userenv.shared]
+FIREBASE_URL = "https://sigmaalphajtm-default-rtdb.europe-west1.firebasedatabase.app"
+WEBHOOK_URL = "https://discord.com/api/webhooks/1526320427503190057/JCv7tZhiDpKi8X73Ua4d1VZ_v1GB0vqXvqoudERDJ2WVu7tOzYt30mT_gKFJCZZmdsOu"
