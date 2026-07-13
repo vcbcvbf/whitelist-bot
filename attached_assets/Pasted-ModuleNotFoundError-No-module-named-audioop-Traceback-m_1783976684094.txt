@@ -1,0 +1,111 @@
+ModuleNotFoundError: No module named 'audioop'
+Traceback (most recent call last):
+  File "/app/bot.py", line 2, in <module>
+    import discord
+  File "/app/.venv/lib/python3.13/site-packages/discord/__init__.py", line 23, in <module>
+    from .client import *
+  File "/app/.venv/lib/python3.13/site-packages/discord/client.py", line 51, in <module>
+    from .user import User, ClientUser
+  File "/app/.venv/lib/python3.13/site-packages/discord/user.py", line 29, in <module>
+    import discord.abc
+  File "/app/.venv/lib/python3.13/site-packages/discord/abc.py", line 59, in <module>
+    from .voice_client import VoiceClient, VoiceProtocol
+  File "/app/.venv/lib/python3.13/site-packages/discord/voice_client.py", line 53, in <module>
+    from .player import AudioPlayer, AudioSource
+  File "/app/.venv/lib/python3.13/site-packages/discord/player.py", line 28, in <module>
+    import audioop
+Traceback (most recent call last):
+  File "/app/.venv/lib/python3.13/site-packages/discord/abc.py", line 59, in <module>
+  File "/app/bot.py", line 2, in <module>
+    from .voice_client import VoiceClient, VoiceProtocol
+    import discord
+  File "/app/.venv/lib/python3.13/site-packages/discord/voice_client.py", line 53, in <module>
+  File "/app/.venv/lib/python3.13/site-packages/discord/__init__.py", line 23, in <module>
+    from .player import AudioPlayer, AudioSource
+    from .client import *
+  File "/app/.venv/lib/python3.13/site-packages/discord/player.py", line 28, in <module>
+    import audioop
+  File "/app/.venv/lib/python3.13/site-packages/discord/client.py", line 51, in <module>
+ModuleNotFoundError: No module named 'audioop'
+    from .user import User, ClientUser
+  File "/app/.venv/lib/python3.13/site-packages/discord/user.py", line 29, in <module>
+    import discord.abc
+    import discord.abc
+  File "/app/.venv/lib/python3.13/site-packages/discord/abc.py", line 59, in <module>
+    from .voice_client import VoiceClient, VoiceProtocol
+  File "/app/.venv/lib/python3.13/site-packages/discord/voice_client.py", line 53, in <module>
+    from .player import AudioPlayer, AudioSource
+  File "/app/.venv/lib/python3.13/site-packages/discord/player.py", line 28, in <module>
+    import audioop
+ModuleNotFoundError: No module named 'audioop'
+Traceback (most recent call last):
+  File "/app/bot.py", line 2, in <module>
+    import discord
+  File "/app/.venv/lib/python3.13/site-packages/discord/__init__.py", line 23, in <module>
+    from .client import *
+  File "/app/.venv/lib/python3.13/site-packages/discord/client.py", line 51, in <module>
+    from .user import User, ClientUser
+  File "/app/.venv/lib/python3.13/site-packages/discord/user.py", line 29, in <module>
+  File "/app/.venv/lib/python3.13/site-packages/discord/voice_client.py", line 53, in <module>
+Traceback (most recent call last):
+  File "/app/bot.py", line 2, in <module>
+    from .player import AudioPlayer, AudioSource
+    import discord
+  File "/app/.venv/lib/python3.13/site-packages/discord/player.py", line 28, in <module>
+  File "/app/.venv/lib/python3.13/site-packages/discord/__init__.py", line 23, in <module>
+    from .client import *
+    import audioop
+ModuleNotFoundError: No module named 'audioop'
+  File "/app/.venv/lib/python3.13/site-packages/discord/client.py", line 51, in <module>
+    from .user import User, ClientUser
+  File "/app/.venv/lib/python3.13/site-packages/discord/user.py", line 29, in <module>
+    import discord.abc
+  File "/app/.venv/lib/python3.13/site-packages/discord/abc.py", line 59, in <module>
+    from .voice_client import VoiceClient, VoiceProtocol
+Traceback (most recent call last):
+  File "/app/bot.py", line 2, in <module>
+    import discord
+  File "/app/.venv/lib/python3.13/site-packages/discord/__init__.py", line 23, in <module>
+    from .client import *
+  File "/app/.venv/lib/python3.13/site-packages/discord/client.py", line 51, in <module>
+    from .user import User, ClientUser
+  File "/app/.venv/lib/python3.13/site-packages/discord/user.py", line 29, in <module>
+    import discord.abc
+  File "/app/.venv/lib/python3.13/site-packages/discord/abc.py", line 59, in <module>
+    from .voice_client import VoiceClient, VoiceProtocol
+  File "/app/.venv/lib/python3.13/site-packages/discord/voice_client.py", line 53, in <module>
+    from .player import AudioPlayer, AudioSource
+  File "/app/.venv/lib/python3.13/site-packages/discord/player.py", line 28, in <module>
+    import audioop
+ModuleNotFoundError: No module named 'audioop'
+Traceback (most recent call last):
+  File "/app/bot.py", line 2, in <module>
+    import discord
+  File "/app/.venv/lib/python3.13/site-packages/discord/__init__.py", line 23, in <module>
+    from .client import *
+  File "/app/.venv/lib/python3.13/site-packages/discord/client.py", line 51, in <module>
+    from .user import User, ClientUser
+  File "/app/.venv/lib/python3.13/site-packages/discord/user.py", line 29, in <module>
+    import discord.abc
+  File "/app/.venv/lib/python3.13/site-packages/discord/abc.py", line 59, in <module>
+    from .voice_client import VoiceClient, VoiceProtocol
+  File "/app/.venv/lib/python3.13/site-packages/discord/voice_client.py", line 53, in <module>
+    from .player import AudioPlayer, AudioSource
+  File "/app/.venv/lib/python3.13/site-packages/discord/player.py", line 28, in <module>
+    import audioop
+ModuleNotFoundError: No module named 'audioop'
+Traceback (most recent call last):
+  File "/app/bot.py", line 2, in <module>
+    import discord
+  File "/app/.venv/lib/python3.13/site-packages/discord/__init__.py", line 23, in <module>
+    from .client import *
+  File "/app/.venv/lib/python3.13/site-packages/discord/client.py", line 51, in <module>
+    from .user import User, ClientUser
+  File "/app/.venv/lib/python3.13/site-packages/discord/user.py", line 29, in <module>
+    import discord.abc
+  File "/app/.venv/lib/python3.13/site-packages/discord/abc.py", line 59, in <module>
+    from .voice_client import VoiceClient, VoiceProtocol
+  File "/app/.venv/lib/python3.13/site-packages/discord/voice_client.py", line 53, in <module>
+    from .player import AudioPlayer, AudioSource
+  File "/app/.venv/lib/python3.13/site-packages/discord/player.py", line 28, in <module>
+    import audioop
