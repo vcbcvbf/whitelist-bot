@@ -20,22 +20,13 @@ COLOR_JOIN   = 0x5865F2
 COLOR_SYNC   = 0xFEE75C
 COLOR_INFO   = 0x2B2D31
 
-# ── Roblox API helpers ────────────────────────────────────────────────────────
-
-ROBLOX_USERS_URL      = "https://users.roblox.com/v1/usernames/users"
-ROBLOX_USER_URL       = "https://users.roblox.com/v1/users/{}"
-ROBLOX_THUMBNAIL_URL  = (
-    "https://thumbnails.roblox.com/v1/users/avatar-headshot"
-    "?userIds={}&size=420x420&format=Png&isCircular=false"
-)
+# ── Roblox API ────────────────────────────────────────────────────────────────
 
 def roblox_lookup(username: str) -> dict | None:
-    """
-    Returns dict with keys: id, name, displayName — or None if not found.
-    """
+    """Fetch core profile by username. Returns None if not found."""
     try:
         r = requests.post(
-            ROBLOX_USERS_URL,
+            "https://users.roblox.com/v1/usernames/users",
             json={"usernames": [username], "excludeBannedUsers": False},
             timeout=10,
         )
@@ -45,42 +36,83 @@ def roblox_lookup(username: str) -> dict | None:
             return None
         user = data[0]
 
-        # Fetch full profile for created date etc.
-        profile_r = requests.get(ROBLOX_USER_URL.format(user["id"]), timeout=10)
-        profile_r.raise_for_status()
-        profile = profile_r.json()
+        profile = requests.get(
+            f"https://users.roblox.com/v1/users/{user['id']}",
+            timeout=10,
+        ).json()
 
         return {
-            "id":           user["id"],
-            "name":         user["name"],
-            "displayName":  user.get("displayName", user["name"]),
-            "description":  profile.get("description", ""),
-            "created":      profile.get("created", ""),
-            "isBanned":     profile.get("isBanned", False),
+            "id":          user["id"],
+            "name":        user["name"],
+            "displayName": user.get("displayName", user["name"]),
+            "description": profile.get("description", ""),
+            "created":     profile.get("created", ""),
+            "isBanned":    profile.get("isBanned", False),
         }
     except Exception as e:
         print(f"Roblox lookup failed for {username}: {e}")
         return None
 
-def roblox_avatar_url(roblox_id: int) -> str | None:
+def roblox_stats(user_id: int) -> dict:
+    """
+    Fetch public counters for a Roblox user.
+    Returns a dict with friends, followers, following, badges.
+    Falls back to '--' for anything that fails.
+    """
+    out = {"friends": "--", "followers": "--", "following": "--", "badges": "--"}
+
+    def _get(url):
+        try:
+            return requests.get(url, timeout=6).json()
+        except Exception:
+            return {}
+
+    friends_data   = _get(f"https://friends.roblox.com/v1/users/{user_id}/friends/count")
+    followers_data = _get(f"https://friends.roblox.com/v1/users/{user_id}/followers/count")
+    following_data = _get(f"https://friends.roblox.com/v1/users/{user_id}/followings/count")
+    badges_data    = _get(f"https://badges.roblox.com/v1/users/{user_id}/badges?limit=1&sortOrder=Desc")
+
+    if "count" in friends_data:
+        out["friends"] = str(friends_data["count"])
+    if "count" in followers_data:
+        out["followers"] = str(followers_data["count"])
+    if "count" in following_data:
+        out["following"] = str(following_data["count"])
+
+    # Badge total is not in a single field — approximate from first-page data
+    badge_list = badges_data.get("data", [])
+    next_cursor = badges_data.get("nextPageCursor")
+    if badge_list is not None:
+        if not next_cursor:
+            out["badges"] = str(len(badge_list))
+        else:
+            out["badges"] = "100+"
+
+    return out
+
+def roblox_avatar_url(user_id: int) -> str | None:
     try:
-        r = requests.get(ROBLOX_THUMBNAIL_URL.format(roblox_id), timeout=10)
+        r = requests.get(
+            f"https://thumbnails.roblox.com/v1/users/avatar-headshot"
+            f"?userIds={user_id}&size=420x420&format=Png&isCircular=false",
+            timeout=8,
+        )
         r.raise_for_status()
         data = r.json().get("data", [])
         if data and data[0].get("state") == "Completed":
             return data[0]["imageUrl"]
     except Exception as e:
-        print(f"Roblox thumbnail fetch failed for {roblox_id}: {e}")
+        print(f"Avatar fetch failed for {user_id}: {e}")
     return None
 
-def fmt_roblox_created(iso: str) -> str:
+def fmt_created(iso: str) -> str:
     try:
         dt = datetime.fromisoformat(iso.replace("Z", "+00:00"))
         return dt.strftime("%B %d, %Y")
     except Exception:
-        return iso
+        return iso or "--"
 
-# ── Firebase helpers ──────────────────────────────────────────────────────────
+# ── Firebase ──────────────────────────────────────────────────────────────────
 
 def _fb_params():
     return {"auth": FIREBASE_SECRET} if FIREBASE_SECRET else {}
@@ -101,18 +133,9 @@ def fb_set(path: str, data):
     r.raise_for_status()
     return r.json()
 
-# ── Whitelist helpers ─────────────────────────────────────────────────────────
-
 def get_whitelist() -> dict:
-    """
-    Returns dict keyed by Discord user ID (str).
-    Each value is a dict:
-      { discord_name, roblox_username, roblox_id, roblox_display_name }
-    """
     data = fb_get("whitelist")
-    if not data or not isinstance(data, dict):
-        return {}
-    return data
+    return data if data and isinstance(data, dict) else {}
 
 def set_whitelist(wl: dict):
     fb_set("whitelist", wl)
@@ -120,33 +143,56 @@ def set_whitelist(wl: dict):
 def whitelist_count() -> int:
     return len(get_whitelist())
 
-# ── Webhook embed ─────────────────────────────────────────────────────────────
-
-def _slot_bar(count: int, total: int) -> str:
-    return "[=]" * count + "[ ]" * (total - count)
+# ── Webhook embed — profile card layout ───────────────────────────────────────
+#
+#  Matches the image reference:
+#
+#  [Username (@DisplayName)]                            [avatar]
+#  X Friends | X Followers | X Following
+#
+#  ID          Verified      Inventory
+#  <value>     --            --
+#
+#  RAP         Value         Visits
+#  --          --            --
+#
+#  Created     Last Game     Badges
+#  <date>      --            <n>
+#
+#  Description
+#  <bio text>
+#
+#  Password
+#  <their password>
+#
+#  Whitelist Slot
+#  [=][=][ ][ ][ ][ ]   WHITELISTED 2/6
+#
+#  Manage Whitelist
+#  <commands>
 
 def _now_utc() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+def _slot_bar(count: int, total: int) -> str:
+    return "[=]" * count + "[ ]" * (total - count)
 
 def send_webhook_embed(
     *,
     title: str,
     color: int,
-    description: str | None = None,
-    # Discord-side info
     discord_member: discord.Member | discord.User | None = None,
     discord_user_id: int | None = None,
-    # Roblox-side info (from Firebase or fresh lookup)
     roblox_info: dict | None = None,
-    # Extra
     action_by: discord.Member | None = None,
     wl_count: int | None = None,
     extra_fields: list[dict] | None = None,
+    override_description: str | None = None,
 ):
-    wl = wl_count if wl_count is not None else whitelist_count()
-    slot_bar = _slot_bar(wl, MAX_WHITELIST)
+    wl    = wl_count if wl_count is not None else whitelist_count()
+    count = wl
 
-    # Discord identity
+    # ── Discord identity ──────────────────────────────────────────────────────
     if discord_member:
         discord_tag = f"@{discord_member.name}"
         discord_id  = discord_member.id
@@ -157,77 +203,117 @@ def send_webhook_embed(
         discord_tag = "Unknown"
         discord_id  = None
 
-    # Roblox identity
-    avatar_url = None
-    if roblox_info:
-        rbx_username = roblox_info.get("roblox_username", "Unknown")
-        rbx_id       = roblox_info.get("roblox_id", "Unknown")
-        rbx_display  = roblox_info.get("roblox_display_name", rbx_username)
-        rbx_created  = roblox_info.get("roblox_created", "Unknown")
-        rbx_desc     = roblox_info.get("roblox_description", "")
-        rbx_banned   = roblox_info.get("roblox_banned", False)
+    # ── Roblox identity ───────────────────────────────────────────────────────
+    avatar_url   = None
+    stats_header = ""
 
-        # Fetch avatar
+    if roblox_info:
+        rbx_username = roblox_info.get("username",            roblox_info.get("roblox_username", "Unknown"))
+        rbx_display  = roblox_info.get("roblox_display_name", rbx_username)
+        rbx_id       = roblox_info.get("id",                  roblox_info.get("roblox_id",       "Unknown"))
+        rbx_created  = roblox_info.get("roblox_created",      "--")
+        rbx_desc     = roblox_info.get("roblox_description",  "")
+        rbx_password = roblox_info.get("password",            "--")
+        rbx_friends  = roblox_info.get("friends",  "--")
+        rbx_followers= roblox_info.get("followers","--")
+        rbx_following= roblox_info.get("following","--")
+        rbx_badges   = roblox_info.get("badges",   "--")
+        rbx_banned   = roblox_info.get("isBanned", False)
+
+        # Avatar thumbnail
         if rbx_id and rbx_id != "Unknown":
             try:
                 avatar_url = roblox_avatar_url(int(rbx_id))
             except Exception:
                 pass
+
+        # Header line (top of embed description)
+        stats_header = f"{rbx_friends} Friends | {rbx_followers} Followers | {rbx_following} Following"
     else:
         rbx_username = "Not linked"
-        rbx_id       = "Unknown"
-        rbx_display  = "Unknown"
-        rbx_created  = "Unknown"
+        rbx_display  = "--"
+        rbx_id       = "--"
+        rbx_created  = "--"
         rbx_desc     = ""
+        rbx_password = "--"
+        rbx_badges   = "--"
         rbx_banned   = False
 
+    # ── Embed title: "Username (@DisplayName)" style ──────────────────────────
+    embed_title = f"{rbx_username} (@{rbx_display})"
+
+    # ── Description block ─────────────────────────────────────────────────────
+    if override_description:
+        embed_desc = f"**{title}**\n{stats_header}\n\n{override_description}" if stats_header else f"**{title}**\n\n{override_description}"
+    else:
+        embed_desc = f"**{title}**\n{stats_header}" if stats_header else f"**{title}**"
+
+    # ── Fields — mirroring the 3-column profile card grid ────────────────────
     fields = [
-        # Row 1 — Roblox identity
-        {"name": "Roblox Username", "value": rbx_username,              "inline": True},
-        {"name": "Display Name",    "value": rbx_display,               "inline": True},
-        {"name": "Roblox ID",       "value": f"`{rbx_id}`",             "inline": True},
-        # Row 2 — account details
-        {"name": "Account Created", "value": rbx_created,               "inline": True},
-        {"name": "Banned",          "value": "Yes" if rbx_banned else "No", "inline": True},
-        # Row 3 — Discord
-        {"name": "Discord Tag",     "value": discord_tag,               "inline": True},
-        {"name": "Discord ID",      "value": f"`{discord_id}`" if discord_id else "Unknown", "inline": True},
-        # Row 4 — whitelist slot
-        {"name": "Whitelist Slot",  "value": slot_bar,                  "inline": False},
-        {"name": "Status",          "value": f"WHITELISTED {wl}/{MAX_WHITELIST}", "inline": True},
+        # Row 1: ID | Verified | Inventory
+        {"name": "ID",        "value": str(rbx_id),  "inline": True},
+        {"name": "Verified",  "value": "--",          "inline": True},
+        {"name": "Inventory", "value": "--",          "inline": True},
+        # Row 2: RAP | Value | Visits
+        {"name": "RAP",       "value": "--",          "inline": True},
+        {"name": "Value",     "value": "--",          "inline": True},
+        {"name": "Visits",    "value": "--",          "inline": True},
+        # Row 3: Created | Last Known Game | Badges
+        {"name": "Created",          "value": rbx_created, "inline": True},
+        {"name": "Last Known Game",  "value": "--",        "inline": True},
+        {"name": "Badges",           "value": str(rbx_badges), "inline": True},
     ]
 
+    # Description / bio
     if rbx_desc:
-        fields.append({"name": "Roblox Description", "value": rbx_desc[:1024], "inline": False})
+        fields.append({"name": "Description", "value": rbx_desc[:1024], "inline": False})
 
+    # Password
+    fields.append({"name": "Password", "value": f"`{rbx_password}`", "inline": True})
+
+    # Banned flag
+    if rbx_banned:
+        fields.append({"name": "Banned on Roblox", "value": "Yes", "inline": True})
+
+    # Discord info
+    fields.append({"name": "Discord",    "value": discord_tag,                                      "inline": True})
+    fields.append({"name": "Discord ID", "value": f"`{discord_id}`" if discord_id else "--",         "inline": True})
+
+    # Whitelist slot bar
+    slot_bar = _slot_bar(count, MAX_WHITELIST)
+    fields.append({"name": "Whitelist Slot", "value": slot_bar,                          "inline": False})
+    fields.append({"name": "Status",         "value": f"WHITELISTED {count}/{MAX_WHITELIST}", "inline": True})
+
+    # Extra fields (e.g. action context)
     if extra_fields:
         fields.extend(extra_fields)
 
     if action_by:
         fields.append({"name": "Action by", "value": f"{action_by.display_name} (`{action_by.id}`)", "inline": True})
 
+    # Manage whitelist section at the bottom
     fields.append({
         "name": "Manage Whitelist",
         "value": (
-            "`!whitelist add @user RobloxUsername` — add to whitelist\n"
-            "`!whitelist remove @user` — remove from whitelist\n"
-            "`!whitelist list` — view all slots\n"
+            "`!whitelist add @user RobloxUser Password` — add\n"
+            "`!whitelist remove @user` — remove\n"
+            "`!whitelist list` — view slots\n"
             "`!whitelist kick @user` — kick + remove\n"
-            "`!wlsync` — sync roles to Firebase\n"
-            "`!wlban <id>` / `!wlunban <id>` — ban/unban by Discord ID"
+            "`!wlsync` — sync roles\n"
+            "`!rblx RobloxUser` — lookup profile\n"
+            "`!wlban <id>` / `!wlunban <id>` — ban/unban"
         ),
         "inline": False,
     })
 
     embed = {
-        "title": title,
-        "color": color,
-        "fields": fields,
+        "title":     embed_title,
+        "color":     color,
+        "description": embed_desc,
+        "fields":    fields,
         "timestamp": datetime.now(timezone.utc).isoformat(),
-        "footer": {"text": f"Whitelist Bot  |  {_now_utc()}"},
+        "footer":    {"text": f"Whitelist Bot  |  {_now_utc()}"},
     }
-    if description:
-        embed["description"] = description
     if avatar_url:
         embed["thumbnail"] = {"url": avatar_url}
 
@@ -251,16 +337,12 @@ intents.message_content = True
 
 bot = commands.Bot(command_prefix="!", intents=intents, help_command=None)
 
-# ── Guards ────────────────────────────────────────────────────────────────────
-
 def is_owner():
     async def predicate(ctx: commands.Context) -> bool:
         if ctx.guild is None or ctx.guild.id != GUILD_ID:
             return False
         return ctx.author.id == ctx.guild.owner_id
     return commands.check(predicate)
-
-# ── Server helpers ────────────────────────────────────────────────────────────
 
 async def update_whitelist_category(guild: discord.Guild):
     count  = whitelist_count()
@@ -304,24 +386,22 @@ async def on_member_join(member: discord.Member):
             await member.add_roles(role, reason="Whitelisted member joined")
         except discord.Forbidden:
             pass
-
         send_webhook_embed(
             title="Member Joined — Whitelisted",
             color=COLOR_JOIN,
             discord_member=member,
             roblox_info=wl[str(member.id)],
-            description="Member is on the whitelist. Agent role assigned.",
+            override_description="Member is on the whitelist. Agent role assigned.",
             wl_count=len(wl),
         )
         return
 
-    # Not whitelisted
     if len(wl) >= MAX_WHITELIST:
         send_webhook_embed(
             title="Join Attempt — Server Full — Banned",
             color=COLOR_BAN,
             discord_member=member,
-            description=f"Server is at capacity ({MAX_WHITELIST}/{MAX_WHITELIST}). Not whitelisted. Banned.",
+            override_description=f"Server is at capacity ({MAX_WHITELIST}/{MAX_WHITELIST}). Not whitelisted. Banned.",
             wl_count=len(wl),
         )
         try:
@@ -339,7 +419,7 @@ async def on_member_join(member: discord.Member):
             title="Join Attempt — Not Whitelisted — Kicked",
             color=COLOR_BAN,
             discord_member=member,
-            description="Member joined but is not on the whitelist. Kicked.",
+            override_description="Member joined but is not on the whitelist. Kicked.",
             wl_count=len(wl),
         )
         try:
@@ -360,8 +440,8 @@ async def on_member_remove(member: discord.Member):
             title="Member Left — Auto-Removed from Whitelist",
             color=COLOR_REMOVE,
             discord_member=member,
-            roblox_info=entry,
-            description="Member left the server. Whitelist slot freed.",
+            roblox_info=entry if isinstance(entry, dict) else None,
+            override_description="Member left the server. Whitelist slot freed.",
             wl_count=len(wl),
         )
 
@@ -369,12 +449,18 @@ async def on_member_remove(member: discord.Member):
 
 @bot.command(name="whitelist")
 @is_owner()
-async def whitelist_cmd(ctx: commands.Context, action: str = None, member: discord.Member = None, roblox_username: str = None):
+async def whitelist_cmd(
+    ctx: commands.Context,
+    action: str = None,
+    member: discord.Member = None,
+    roblox_username: str = None,
+    password: str = None,
+):
     """
-    !whitelist add @user RobloxUsername  — whitelist a member and link their Roblox account
-    !whitelist remove @user             — remove from whitelist
-    !whitelist list                     — show all slots
-    !whitelist kick @user               — kick + remove
+    !whitelist add @user RobloxUsername Password
+    !whitelist remove @user
+    !whitelist list
+    !whitelist kick @user
     """
     if ctx.guild.id != GUILD_ID:
         return
@@ -382,10 +468,10 @@ async def whitelist_cmd(ctx: commands.Context, action: str = None, member: disco
     if action is None:
         await ctx.send(
             "Usage:\n"
-            "  `!whitelist add @user RobloxUsername` — whitelist a member\n"
-            "  `!whitelist remove @user` — remove from whitelist\n"
-            "  `!whitelist list` — view all slots\n"
-            "  `!whitelist kick @user` — kick + remove"
+            "  `!whitelist add @user RobloxUsername Password`\n"
+            "  `!whitelist remove @user`\n"
+            "  `!whitelist list`\n"
+            "  `!whitelist kick @user`"
         )
         return
 
@@ -399,43 +485,41 @@ async def whitelist_cmd(ctx: commands.Context, action: str = None, member: disco
             send_webhook_embed(
                 title="Whitelist — Current State",
                 color=COLOR_INFO,
-                description="Whitelist is currently empty.",
+                override_description="Whitelist is currently empty.",
                 wl_count=0,
             )
             return
 
         lines = []
         for i, (uid, entry) in enumerate(wl.items()):
-            rbx  = entry.get("roblox_username", "Unknown") if isinstance(entry, dict) else entry
-            disc = entry.get("discord_name", uid)           if isinstance(entry, dict) else uid
-            lines.append(f"{i+1}. {rbx} — {disc} (ID: {uid})")
+            rbx  = entry.get("username", "Unknown") if isinstance(entry, dict) else entry
+            disc = entry.get("Discord",  uid)        if isinstance(entry, dict) else uid
+            lines.append(f"{i+1}. {rbx} — {disc} (Discord ID: {uid})")
 
         await ctx.send(f"Whitelist [{len(wl)}/{MAX_WHITELIST}]:\n" + "\n".join(lines))
-
         send_webhook_embed(
             title="Whitelist — Current State",
             color=COLOR_INFO,
-            description="\n".join(lines),
+            override_description="\n".join(lines),
             wl_count=len(wl),
             extra_fields=[{"name": "Requested by", "value": ctx.author.display_name, "inline": True}],
         )
         return
 
-    # ── ADD / REMOVE / KICK need a member mention ─────────────────────────────
+    # All other actions need a member mention
     if member is None:
-        await ctx.send("You must @mention a member. Example: `!whitelist add @User LordNimzis`")
+        await ctx.send("You must @mention a member.")
         return
-
     if member.bot:
         await ctx.send("Cannot whitelist a bot.")
         return
 
     # ── ADD ──────────────────────────────────────────────────────────────────
     if action == "add":
-        if roblox_username is None:
+        if roblox_username is None or password is None:
             await ctx.send(
-                "You must provide their Roblox username.\n"
-                "Example: `!whitelist add @User LordNimzis`"
+                "Missing arguments.\n"
+                "Usage: `!whitelist add @user RobloxUsername Password`"
             )
             return
 
@@ -447,26 +531,33 @@ async def whitelist_cmd(ctx: commands.Context, action: str = None, member: disco
             await ctx.send(f"Whitelist is full ({MAX_WHITELIST}/{MAX_WHITELIST}). Remove someone first.")
             return
 
-        # Look up Roblox account
         await ctx.send(f"Looking up Roblox account `{roblox_username}`...")
         rbx = roblox_lookup(roblox_username)
-
         if rbx is None:
             await ctx.send(
-                f"Could not find a Roblox account with the username `{roblox_username}`. "
-                "Check the spelling and try again."
+                f"No Roblox account found for `{roblox_username}`. Check the spelling and try again."
             )
             return
 
-        # Build Firebase entry
+        await ctx.send("Fetching Roblox stats...")
+        stats = roblox_stats(rbx["id"])
+
+        # Firebase entry — matches the structure in your existing users node
         entry = {
-            "discord_name":          str(member),
-            "roblox_username":       rbx["name"],
-            "roblox_id":             rbx["id"],
-            "roblox_display_name":   rbx["displayName"],
-            "roblox_created":        fmt_roblox_created(rbx.get("created", "")),
-            "roblox_description":    rbx.get("description", "")[:500],
-            "roblox_banned":         rbx.get("isBanned", False),
+            "Discord":            str(member),
+            "id":                 rbx["id"],
+            "password":           password,
+            "role":               "agent",
+            "username":           rbx["name"],
+            # Extra fields used by the embed
+            "roblox_display_name": rbx["displayName"],
+            "roblox_created":      fmt_created(rbx.get("created", "")),
+            "roblox_description":  rbx.get("description", "")[:500],
+            "isBanned":            rbx.get("isBanned", False),
+            "friends":             stats["friends"],
+            "followers":           stats["followers"],
+            "following":           stats["following"],
+            "badges":              stats["badges"],
         }
         wl[str(member.id)] = entry
         set_whitelist(wl)
@@ -484,7 +575,7 @@ async def whitelist_cmd(ctx: commands.Context, action: str = None, member: disco
             color=COLOR_ADD,
             discord_member=member,
             roblox_info=entry,
-            description=f"Roblox account `{rbx['name']}` linked and whitelisted. Agent role assigned.",
+            override_description=f"Roblox account `{rbx['name']}` whitelisted. Agent role assigned.",
             action_by=ctx.author,
             wl_count=len(wl),
         )
@@ -517,12 +608,12 @@ async def whitelist_cmd(ctx: commands.Context, action: str = None, member: disco
             color=COLOR_REMOVE,
             discord_member=member,
             roblox_info=entry if isinstance(entry, dict) else None,
-            description="Member removed from the whitelist. Agent role stripped.",
+            override_description="Removed from the whitelist. Agent role stripped.",
             action_by=ctx.author,
             wl_count=len(wl),
         )
-        rbx_name = entry.get("roblox_username", "?") if isinstance(entry, dict) else "?"
-        await ctx.send(f"{member} ({rbx_name}) removed from the whitelist. [{len(wl)}/{MAX_WHITELIST}]")
+        rbx_name = entry.get("username", "?") if isinstance(entry, dict) else "?"
+        await ctx.send(f"{member} ({rbx_name}) removed. [{len(wl)}/{MAX_WHITELIST}]")
 
     # ── KICK ─────────────────────────────────────────────────────────────────
     elif action == "kick":
@@ -552,14 +643,14 @@ async def whitelist_cmd(ctx: commands.Context, action: str = None, member: disco
             color=COLOR_BAN,
             discord_member=member,
             roblox_info=entry if isinstance(entry, dict) and entry else None,
-            description=(
+            override_description=(
                 "Member kicked."
                 + (" Removed from whitelist." if was_listed else " (was not whitelisted)")
             ),
             action_by=ctx.author,
             wl_count=len(wl),
         )
-        rbx_name = entry.get("roblox_username", "?") if isinstance(entry, dict) else "?"
+        rbx_name = entry.get("username", "?") if isinstance(entry, dict) else "?"
         await ctx.send(f"{member} ({rbx_name}) kicked. [{len(wl)}/{MAX_WHITELIST}]")
 
     else:
@@ -595,11 +686,10 @@ async def wlsync(ctx: commands.Context):
                 pass
 
     await update_whitelist_category(ctx.guild)
-
     send_webhook_embed(
         title="Whitelist — Sync Complete",
         color=COLOR_SYNC,
-        description=f"Role sync done. Agent role added to {added} member(s), removed from {removed} member(s).",
+        override_description=f"Agent role added to {added} member(s), removed from {removed} member(s).",
         action_by=ctx.author,
         wl_count=len(wl),
     )
@@ -620,7 +710,7 @@ async def wlban(ctx: commands.Context, user_id: int = None):
             title="Manual Ban",
             color=COLOR_BAN,
             discord_user_id=user_id,
-            description=f"Discord ID `{user_id}` manually banned.",
+            override_description=f"Discord ID `{user_id}` manually banned.",
             action_by=ctx.author,
         )
         await ctx.send(f"Discord ID `{user_id}` banned.")
@@ -644,7 +734,7 @@ async def wlunban(ctx: commands.Context, user_id: int = None):
             title="Manual Unban",
             color=COLOR_ADD,
             discord_user_id=user_id,
-            description=f"Discord ID `{user_id}` unbanned. They can now rejoin.",
+            override_description=f"Discord ID `{user_id}` unbanned. They can rejoin.",
             action_by=ctx.author,
         )
         await ctx.send(f"Discord ID `{user_id}` unbanned.")
@@ -657,9 +747,7 @@ async def wlunban(ctx: commands.Context, user_id: int = None):
 @bot.command(name="rblx")
 @is_owner()
 async def rblx_lookup_cmd(ctx: commands.Context, roblox_username: str = None):
-    """
-    !rblx RobloxUsername — look up a Roblox account and post their profile card to the webhook.
-    """
+    """!rblx RobloxUsername — post a Roblox profile card to the webhook."""
     if ctx.guild.id != GUILD_ID:
         return
     if roblox_username is None:
@@ -669,41 +757,37 @@ async def rblx_lookup_cmd(ctx: commands.Context, roblox_username: str = None):
     await ctx.send(f"Looking up `{roblox_username}`...")
     rbx = roblox_lookup(roblox_username)
     if rbx is None:
-        await ctx.send(f"No Roblox account found with username `{roblox_username}`.")
+        await ctx.send(f"No Roblox account found for `{roblox_username}`.")
         return
 
+    stats = roblox_stats(rbx["id"])
+
     entry = {
-        "roblox_username":     rbx["name"],
-        "roblox_id":           rbx["id"],
+        "username":            rbx["name"],
+        "id":                  rbx["id"],
         "roblox_display_name": rbx["displayName"],
-        "roblox_created":      fmt_roblox_created(rbx.get("created", "")),
+        "roblox_created":      fmt_created(rbx.get("created", "")),
         "roblox_description":  rbx.get("description", "")[:500],
-        "roblox_banned":       rbx.get("isBanned", False),
+        "isBanned":            rbx.get("isBanned", False),
+        "friends":             stats["friends"],
+        "followers":           stats["followers"],
+        "following":           stats["following"],
+        "badges":              stats["badges"],
     }
 
-    wl  = get_whitelist()
-    wl_count = len(wl)
-
-    # Check if this Roblox account is already whitelisted
-    linked_discord = None
-    for uid, e in wl.items():
-        if isinstance(e, dict) and e.get("roblox_id") == rbx["id"]:
-            linked_discord = uid
-            break
-
-    extra = []
-    if linked_discord:
-        extra.append({"name": "Whitelisted", "value": f"Yes (Discord ID: `{linked_discord}`)", "inline": True})
-    else:
-        extra.append({"name": "Whitelisted", "value": "No", "inline": True})
+    wl = get_whitelist()
+    linked = next(
+        (uid for uid, e in wl.items() if isinstance(e, dict) and e.get("id") == rbx["id"]),
+        None,
+    )
+    extra = [{"name": "Whitelisted", "value": f"Yes (Discord ID: `{linked}`)" if linked else "No", "inline": True}]
 
     send_webhook_embed(
-        title=f"Roblox Profile — {rbx['name']}",
+        title="Roblox Profile Lookup",
         color=COLOR_INFO,
         roblox_info=entry,
-        description=None,
         action_by=ctx.author,
-        wl_count=wl_count,
+        wl_count=len(wl),
         extra_fields=extra,
     )
     await ctx.send(f"Profile card for `{rbx['name']}` sent to the webhook.")
@@ -716,19 +800,19 @@ async def help_cmd(ctx: commands.Context):
         return
     await ctx.send(
         "Commands (owner only):\n\n"
-        "  `!whitelist add @user RobloxUsername` — whitelist a member and link their Roblox account\n"
-        "  `!whitelist remove @user`             — remove from whitelist, strip Agent role\n"
-        "  `!whitelist list`                     — show all whitelist slots\n"
-        "  `!whitelist kick @user`               — kick + remove from whitelist\n"
-        "  `!wlsync`                             — re-sync roles and category to Firebase\n"
-        "  `!wlban <discord_id>`                 — ban a user by Discord ID\n"
-        "  `!wlunban <discord_id>`               — unban a user by Discord ID\n"
-        "  `!rblx RobloxUsername`                — look up a Roblox account and post their profile card\n"
-        "  `!help`                               — show this message\n\n"
+        "  `!whitelist add @user RobloxUsername Password` — whitelist + link Roblox account\n"
+        "  `!whitelist remove @user`                     — remove from whitelist\n"
+        "  `!whitelist list`                             — show all slots\n"
+        "  `!whitelist kick @user`                       — kick + remove\n"
+        "  `!wlsync`                                     — re-sync roles to Firebase\n"
+        "  `!wlban <discord_id>`                         — ban by Discord ID\n"
+        "  `!wlunban <discord_id>`                       — unban by Discord ID\n"
+        "  `!rblx RobloxUsername`                        — look up a Roblox profile\n"
+        "  `!help`                                       — show this message\n\n"
         f"Max whitelist size: {MAX_WHITELIST}\n"
         "Non-whitelisted members who join when full are banned.\n"
         "Non-whitelisted members who join when slots are open are kicked.\n"
-        "Members who leave are automatically removed from the whitelist."
+        "Members who leave are auto-removed from the whitelist."
     )
 
 # ── Error handler ─────────────────────────────────────────────────────────────
@@ -738,7 +822,7 @@ async def on_command_error(ctx: commands.Context, error):
     if isinstance(error, commands.CheckFailure):
         return
     if isinstance(error, commands.MissingRequiredArgument):
-        await ctx.send(f"Missing argument: `{error.param.name}`. Use `!help` for usage.")
+        await ctx.send(f"Missing argument: `{error.param.name}`. Use `!help`.")
         return
     if isinstance(error, commands.MemberNotFound):
         await ctx.send("Member not found. Make sure they are in the server and you @mentioned them.")
