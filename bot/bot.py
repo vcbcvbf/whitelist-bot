@@ -42,12 +42,13 @@ def roblox_lookup(username: str) -> dict | None:
         ).json()
 
         return {
-            "id":          user["id"],
-            "name":        user["name"],
-            "displayName": user.get("displayName", user["name"]),
-            "description": profile.get("description", ""),
-            "created":     profile.get("created", ""),
-            "isBanned":    profile.get("isBanned", False),
+            "id":               user["id"],
+            "name":             user["name"],
+            "displayName":      user.get("displayName", user["name"]),
+            "description":      profile.get("description", ""),
+            "created":          profile.get("created", ""),
+            "isBanned":         profile.get("isBanned", False),
+            "hasVerifiedBadge": profile.get("hasVerifiedBadge", False),
         }
     except Exception as e:
         print(f"Roblox lookup failed for {username}: {e}")
@@ -55,38 +56,115 @@ def roblox_lookup(username: str) -> dict | None:
 
 def roblox_stats(user_id: int) -> dict:
     """
-    Fetch public counters for a Roblox user.
-    Returns a dict with friends, followers, following, badges.
-    Falls back to '--' for anything that fails.
+    Fetch all public Roblox stats for a user.
+    Sources:
+      - friends.roblox.com  → friends / followers / following
+      - badges.roblox.com   → badge count
+      - games.roblox.com    → total visits (sum across all games)
+      - presence.roblox.com → last known game / location
+      - rolimons.com        → RAP, value, inventory privacy, last location
+      - inventory.roblox.com → inventory privacy fallback
+    Falls back to '--' for anything unavailable.
     """
-    out = {"friends": "--", "followers": "--", "following": "--", "badges": "--"}
+    out = {
+        "friends":   "--",
+        "followers": "--",
+        "following": "--",
+        "badges":    "--",
+        "rap":       "--",
+        "value":     "--",
+        "visits":    "--",
+        "inventory": "--",
+        "last_game": "--",
+    }
 
     def _get(url):
         try:
-            return requests.get(url, timeout=6).json()
+            r = requests.get(url, timeout=8, headers={"User-Agent": "Mozilla/5.0"})
+            r.raise_for_status()
+            return r.json()
         except Exception:
             return {}
 
-    friends_data   = _get(f"https://friends.roblox.com/v1/users/{user_id}/friends/count")
-    followers_data = _get(f"https://friends.roblox.com/v1/users/{user_id}/followers/count")
-    following_data = _get(f"https://friends.roblox.com/v1/users/{user_id}/followings/count")
-    badges_data    = _get(f"https://badges.roblox.com/v1/users/{user_id}/badges?limit=1&sortOrder=Desc")
+    def _post(url, body):
+        try:
+            r = requests.post(url, json=body, timeout=8)
+            r.raise_for_status()
+            return r.json()
+        except Exception:
+            return {}
 
-    if "count" in friends_data:
-        out["friends"] = str(friends_data["count"])
-    if "count" in followers_data:
-        out["followers"] = str(followers_data["count"])
-    if "count" in following_data:
-        out["following"] = str(following_data["count"])
+    # ── Friends / Followers / Following ──────────────────────────────────────
+    fd  = _get(f"https://friends.roblox.com/v1/users/{user_id}/friends/count")
+    flw = _get(f"https://friends.roblox.com/v1/users/{user_id}/followers/count")
+    fwg = _get(f"https://friends.roblox.com/v1/users/{user_id}/followings/count")
 
-    # Badge total is not in a single field — approximate from first-page data
-    badge_list = badges_data.get("data", [])
-    next_cursor = badges_data.get("nextPageCursor")
-    if badge_list is not None:
-        if not next_cursor:
-            out["badges"] = str(len(badge_list))
-        else:
+    if "count" in fd:
+        out["friends"]   = f"{fd['count']:,}"
+    if "count" in flw:
+        out["followers"] = f"{flw['count']:,}"
+    if "count" in fwg:
+        out["following"] = f"{fwg['count']:,}"
+
+    # ── Badges ────────────────────────────────────────────────────────────────
+    bdg = _get(f"https://badges.roblox.com/v1/users/{user_id}/badges?limit=100&sortOrder=Desc")
+    if "data" in bdg:
+        if bdg.get("nextPageCursor"):
             out["badges"] = "100+"
+        else:
+            out["badges"] = str(len(bdg["data"]))
+
+    # ── Rolimons: RAP, value, inventory privacy, last location ────────────────
+    rol = _get(f"https://www.rolimons.com/playerapi/player/{user_id}")
+    if not rol.get("error") and isinstance(rol.get("rap"), (int, float)):
+        rap = rol.get("rap", 0)
+        val = rol.get("value", 0)
+        out["rap"]   = f"{rap:,}" if rap else "--"
+        out["value"] = f"{val:,}" if val else "--"
+        priv = rol.get("privacy_enabled")
+        if priv is not None:
+            out["inventory"] = "Private" if priv else "Public"
+        loc = rol.get("last_location", "")
+        if loc and loc.lower() not in ("offline", ""):
+            out["last_game"] = loc
+
+    # ── Inventory privacy fallback (if Rolimons didn't answer) ───────────────
+    if out["inventory"] == "--":
+        inv = _get(f"https://inventory.roblox.com/v1/users/{user_id}/can-view-inventory")
+        can_view = inv.get("canView")
+        if can_view is not None:
+            out["inventory"] = "Public" if can_view else "Private"
+
+    # ── Total visits: sum across all published games (up to 5 pages) ─────────
+    total_visits = 0
+    cursor = ""
+    for _ in range(5):
+        url = (
+            f"https://games.roblox.com/v2/users/{user_id}/games"
+            f"?accessFilter=2&limit=50&sortOrder=Desc"
+            + (f"&cursor={cursor}" if cursor else "")
+        )
+        gd = _get(url)
+        for game in gd.get("data", []):
+            total_visits += game.get("visits", 0)
+        cursor = gd.get("nextPageCursor", "")
+        if not cursor:
+            break
+    if total_visits > 0:
+        out["visits"] = f"{total_visits:,}"
+
+    # ── Presence: last known game (fallback if Rolimons had nothing) ──────────
+    if out["last_game"] == "--":
+        pres = _post(
+            "https://presence.roblox.com/v1/presence/users",
+            {"userIds": [user_id]},
+        )
+        presences = pres.get("userPresences", [])
+        if presences:
+            p = presences[0]
+            loc = p.get("lastLocation", "")
+            if loc and loc.lower() not in ("website", ""):
+                out["last_game"] = loc
 
     return out
 
@@ -252,11 +330,17 @@ def send_webhook_embed(
         rbx_created  = roblox_info.get("roblox_created",      "--")
         rbx_desc     = roblox_info.get("roblox_description",  "")
         rbx_password = roblox_info.get("password",            "--")
-        rbx_friends  = roblox_info.get("friends",  "--")
-        rbx_followers= roblox_info.get("followers","--")
-        rbx_following= roblox_info.get("following","--")
-        rbx_badges   = roblox_info.get("badges",   "--")
-        rbx_banned   = roblox_info.get("isBanned", False)
+        rbx_friends  = roblox_info.get("friends",   "--")
+        rbx_followers= roblox_info.get("followers", "--")
+        rbx_following= roblox_info.get("following", "--")
+        rbx_badges   = roblox_info.get("badges",    "--")
+        rbx_banned   = roblox_info.get("isBanned",  False)
+        rbx_verified = "Yes" if roblox_info.get("hasVerifiedBadge") else "--"
+        rbx_inventory= roblox_info.get("inventory", "--")
+        rbx_rap      = roblox_info.get("rap",       "--")
+        rbx_value    = roblox_info.get("value",     "--")
+        rbx_visits   = roblox_info.get("visits",    "--")
+        rbx_last_game= roblox_info.get("last_game", "--")
 
         # Avatar thumbnail
         if rbx_id and rbx_id != "Unknown":
@@ -289,17 +373,17 @@ def send_webhook_embed(
     # ── Fields — mirroring the 3-column profile card grid ────────────────────
     fields = [
         # Row 1: ID | Verified | Inventory
-        {"name": "ID",        "value": str(rbx_id),  "inline": True},
-        {"name": "Verified",  "value": "--",          "inline": True},
-        {"name": "Inventory", "value": "--",          "inline": True},
+        {"name": "ID",        "value": str(rbx_id),   "inline": True},
+        {"name": "Verified",  "value": rbx_verified,  "inline": True},
+        {"name": "Inventory", "value": rbx_inventory, "inline": True},
         # Row 2: RAP | Value | Visits
-        {"name": "RAP",       "value": "--",          "inline": True},
-        {"name": "Value",     "value": "--",          "inline": True},
-        {"name": "Visits",    "value": "--",          "inline": True},
+        {"name": "RAP",    "value": rbx_rap,    "inline": True},
+        {"name": "Value",  "value": rbx_value,  "inline": True},
+        {"name": "Visits", "value": rbx_visits, "inline": True},
         # Row 3: Created | Last Known Game | Badges
-        {"name": "Created",          "value": rbx_created, "inline": True},
-        {"name": "Last Known Game",  "value": "--",        "inline": True},
-        {"name": "Badges",           "value": str(rbx_badges), "inline": True},
+        {"name": "Created",         "value": rbx_created,       "inline": True},
+        {"name": "Last Known Game", "value": rbx_last_game,     "inline": True},
+        {"name": "Badges",          "value": str(rbx_badges),   "inline": True},
     ]
 
     # Description / bio
@@ -598,10 +682,16 @@ async def whitelist_cmd(
             "roblox_created":      fmt_created(rbx.get("created", "")),
             "roblox_description":  rbx.get("description", "")[:500],
             "isBanned":            rbx.get("isBanned", False),
+            "hasVerifiedBadge":    rbx.get("hasVerifiedBadge", False),
             "friends":             stats["friends"],
             "followers":           stats["followers"],
             "following":           stats["following"],
             "badges":              stats["badges"],
+            "rap":                 stats["rap"],
+            "value":               stats["value"],
+            "visits":              stats["visits"],
+            "inventory":           stats["inventory"],
+            "last_game":           stats["last_game"],
         }
         add_to_whitelist(entry)
         wl = get_whitelist()  # refresh count after write
@@ -815,10 +905,16 @@ async def rblx_lookup_cmd(ctx: commands.Context, roblox_username: str = None):
         "roblox_created":      fmt_created(rbx.get("created", "")),
         "roblox_description":  rbx.get("description", "")[:500],
         "isBanned":            rbx.get("isBanned", False),
+        "hasVerifiedBadge":    rbx.get("hasVerifiedBadge", False),
         "friends":             stats["friends"],
         "followers":           stats["followers"],
         "following":           stats["following"],
         "badges":              stats["badges"],
+        "rap":                 stats["rap"],
+        "value":               stats["value"],
+        "visits":              stats["visits"],
+        "inventory":           stats["inventory"],
+        "last_game":           stats["last_game"],
     }
 
     wl = get_whitelist()
