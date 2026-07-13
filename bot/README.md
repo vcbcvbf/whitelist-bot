@@ -1,63 +1,126 @@
 # Whitelist Bot
 
-Discord bot for server `1525817725715218582`. Manages a 6-person whitelist backed by Firebase Realtime Database.
+Discord bot for server `1525817725715218582`.  
+Manages a 6-person whitelist backed by Firebase. Posts rich management embeds to a Discord webhook on every action.
 
 ---
 
 ## What it does
 
-- Creates an **Agent** role and assigns it to whitelisted members when they join.
+- Creates an **Agent** role and assigns it to whitelisted members on join.
 - Keeps a **WHITELISTED X/6** category updated in real time.
-- Automatically **bans** any non-whitelisted member who joins when the server is full (6/6).
-- Automatically **removes** a member from the whitelist if they leave the server.
-- All commands are restricted to the **server owner only**. Everyone else gets no response.
-- Syncs whitelist state to Firebase so you can inspect it externally.
+- Automatically **bans** non-whitelisted members who join when the server is full (6/6).
+- Kicks non-whitelisted members who join when slots are still open.
+- Automatically **removes** members from the whitelist if they leave.
+- Posts a **rich embed** to your management webhook on every action (add, remove, kick, ban, join, leave, sync).
+- All commands respond only to the **server owner**. Everyone else gets total silence.
 
 ---
 
-## Firebase structure
+## Webhook embeds
 
-The bot reads and writes a `whitelist` node at your Firebase URL:
+Every action sends an embed containing:
 
-```
-whitelist/
-  "<discord_user_id>": "<discord_username>"
-  "<discord_user_id>": "<discord_username>"
-  ...
-```
-
-The existing `users` node is left untouched.
+- User avatar (top right thumbnail)
+- Display name and Discord tag
+- User ID
+- Account creation date
+- Whitelist slot bar  (e.g. `[=][=][=][ ][ ][ ]`)
+- Slot status  (e.g. `WHITELISTED 3/6`)
+- Who triggered the action
+- Full management command reference at the bottom
 
 ---
 
 ## Commands
 
-All commands use the `!` prefix and only respond to the server owner.
+All commands use `!` prefix and only respond to the server owner.
 
-| Command | Description |
+| Command | What it does |
 |---|---|
-| `!whitelist add @user` | Add a member to the whitelist and give them the Agent role |
-| `!whitelist remove @user` | Remove a member from the whitelist and strip the Agent role |
-| `!whitelist list` | Show current whitelist and slot count |
-| `!whitelist kick @user` | Kick a member and remove them from the whitelist |
+| `!whitelist add @user` | Whitelist a member, give Agent role |
+| `!whitelist remove @user` | Remove from whitelist, strip Agent role |
+| `!whitelist list` | Show all slots and current members |
+| `!whitelist kick @user` | Kick + remove from whitelist |
 | `!wlsync` | Re-sync Agent roles and category to match Firebase |
-| `!wlban <user_id>` | Ban a user by ID (useful when they are not in the server) |
+| `!wlban <user_id>` | Ban a user by ID |
 | `!wlunban <user_id>` | Unban a user by ID so they can rejoin |
 | `!help` | Show command list |
 
 ---
 
-## Deploy on Railway
+## Environment variables
 
-### 1. Create a Discord bot
+| Variable | Required | Description |
+|---|---|---|
+| `DISCORD_TOKEN` | Yes | Your bot token |
+| `FIREBASE_URL` | Yes | Firebase base URL (no trailing slash) |
+| `FIREBASE_SECRET` | No | Firebase DB secret for authenticated writes |
+| `WEBHOOK_URL` | Yes | Discord webhook URL for management embeds |
 
-1. Go to https://discord.com/developers/applications
-2. New Application -> Bot -> Add Bot
-3. Under **Privileged Gateway Intents**, enable:
-   - **Server Members Intent**
-   - **Message Content Intent**
-4. Copy the bot token.
-5. Invite the bot to your server with these permissions:
+---
+
+## How to upload to GitHub and deploy on Railway
+
+### Step 1 — Upload to GitHub
+
+**Option A — GitHub web (no Git install needed)**
+
+1. Go to https://github.com and log in.
+2. Click the **+** icon (top right) → **New repository**.
+3. Name it (e.g. `whitelist-bot`), set it to **Private**, click **Create repository**.
+4. On the next page click **uploading an existing file**.
+5. Drag and drop these three files from your `bot/` folder:
+   - `bot.py`
+   - `requirements.txt`
+   - `README.md`
+6. Click **Commit changes**.
+
+**Option B — Git CLI**
+
+```bash
+cd bot
+git init
+git add bot.py requirements.txt README.md
+git commit -m "initial commit"
+git remote add origin https://github.com/YOUR_USERNAME/whitelist-bot.git
+git push -u origin main
+```
+
+> Do NOT upload `.env.example` with your real secrets in it. The example file has placeholders so it is safe to upload.
+
+---
+
+### Step 2 — Deploy on Railway
+
+1. Go to https://railway.app and log in with GitHub.
+2. Click **New Project** → **Deploy from GitHub repo**.
+3. Select your `whitelist-bot` repository.
+4. Railway detects `requirements.txt` automatically and uses Python.
+5. Set the **Start Command** to:
+   ```
+   python bot.py
+   ```
+6. Go to the **Variables** tab and add:
+
+   | Key | Value |
+   |---|---|
+   | `DISCORD_TOKEN` | your bot token |
+   | `FIREBASE_URL` | `https://sigmaalphajtm-default-rtdb.europe-west1.firebasedatabase.app` |
+   | `FIREBASE_SECRET` | your Firebase DB secret |
+   | `WEBHOOK_URL` | your Discord webhook URL |
+
+7. Click **Deploy**. Railway builds and starts the bot. Check the logs tab to confirm it says `Logged in as ...`.
+
+---
+
+### Step 3 — Discord bot setup checklist
+
+1. Discord Developer Portal → your app → **Bot** tab.
+2. Enable these **Privileged Gateway Intents**:
+   - Server Members Intent
+   - Message Content Intent
+3. Invite the bot with these permissions (or Administrator for simplicity):
    - Manage Roles
    - Manage Channels
    - Kick Members
@@ -66,36 +129,21 @@ All commands use the `!` prefix and only respond to the server owner.
    - Send Messages
    - Read Message History
 
-   Invite URL format:
+   Invite URL:
    ```
    https://discord.com/oauth2/authorize?client_id=YOUR_CLIENT_ID&permissions=1099511693318&scope=bot
    ```
 
-6. Make sure the bot's role is **above** the Agent role in the role hierarchy, otherwise it cannot assign it.
+4. In your server's role list, drag the bot's role **above** the Agent role — otherwise it cannot assign it.
 
-### 2. Set up Railway
+---
 
-1. Push this `bot/` folder to a GitHub repo (or upload directly).
-2. Create a new Railway project and connect the repo.
-3. Set the following environment variables in Railway's Variables tab:
+### Step 4 — Firebase rules (recommended)
 
-   | Variable | Value |
-   |---|---|
-   | `DISCORD_TOKEN` | Your bot token |
-   | `FIREBASE_URL` | `https://sigmaalphajtm-default-rtdb.europe-west1.firebasedatabase.app` |
-   | `FIREBASE_SECRET` | Your Firebase Database Secret (see below) |
+Lock your database so only the bot can write:
 
-4. Railway will detect `requirements.txt` and run `python bot.py` automatically.
-   If it does not, set the start command to: `python bot.py`
-
-### 3. Firebase Database Secret (recommended)
-
-Without a secret, your Firebase rules must be open. To lock it down:
-
-1. Firebase Console -> Project Settings -> Service Accounts -> Database Secrets
-2. Click "Add secret" or copy the existing one.
-3. Add it as `FIREBASE_SECRET` in Railway.
-4. Set your Firebase rules to:
+1. Firebase Console → Realtime Database → **Rules**.
+2. Set:
    ```json
    {
      "rules": {
@@ -104,6 +152,8 @@ Without a secret, your Firebase rules must be open. To lock it down:
      }
    }
    ```
+3. Get your secret: Firebase Console → Project Settings → Service Accounts → **Database Secrets** → Show → copy it.
+4. Paste it as `FIREBASE_SECRET` in Railway.
 
 ---
 
@@ -111,16 +161,8 @@ Without a secret, your Firebase rules must be open. To lock it down:
 
 ```
 bot/
-  bot.py           — main bot code
-  requirements.txt — Python dependencies
-  .env.example     — environment variable reference
+  bot.py           — full bot code
+  requirements.txt — discord.py + requests
+  .env.example     — environment variable reference (safe to commit, no real secrets)
   README.md        — this file
 ```
-
----
-
-## Notes
-
-- The bot only responds to commands sent inside guild `1525817725715218582`. Messages in DMs or other servers are silently ignored.
-- If the bot is missing the Manage Roles permission or its role is below Agent in the hierarchy, role assignment will fail silently with a logged error.
-- Run `!wlsync` after any manual Firebase edits to re-align roles with the database state.
