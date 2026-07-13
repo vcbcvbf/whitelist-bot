@@ -133,15 +133,53 @@ def fb_set(path: str, data):
     r.raise_for_status()
     return r.json()
 
-def get_whitelist() -> dict:
-    data = fb_get("whitelist")
-    return data if data and isinstance(data, dict) else {}
+# ── Users array helpers (the only storage — no separate whitelist node) ───────
 
-def set_whitelist(wl: dict):
-    fb_set("whitelist", wl)
+def get_users() -> list:
+    """Return the users array from Firebase. Always a plain list."""
+    data = fb_get("users")
+    if not data:
+        return []
+    if isinstance(data, list):
+        return [u for u in data if u is not None]
+    if isinstance(data, dict):
+        # Firebase sometimes returns arrays as {0: ..., 1: ...}
+        return [v for _, v in sorted(data.items(), key=lambda x: int(x[0])) if v is not None]
+    return []
+
+def save_users(users: list):
+    fb_set("users", users)
+
+def get_whitelist() -> dict:
+    """
+    Return agents (role == 'agent') keyed by discord_id (str).
+    The owner entry is intentionally excluded from the count.
+    """
+    result = {}
+    for user in get_users():
+        if not isinstance(user, dict):
+            continue
+        if user.get("role") == "agent":
+            disc_id = str(user.get("discord_id", ""))
+            if disc_id:
+                result[disc_id] = user
+    return result
 
 def whitelist_count() -> int:
     return len(get_whitelist())
+
+def add_to_whitelist(entry: dict):
+    users = get_users()
+    users.append(entry)
+    save_users(users)
+
+def remove_from_whitelist(discord_id: str):
+    users = get_users()
+    users = [
+        u for u in users
+        if not (isinstance(u, dict) and str(u.get("discord_id", "")) == discord_id)
+    ]
+    save_users(users)
 
 # ── Webhook embed — profile card layout ───────────────────────────────────────
 #
@@ -438,8 +476,9 @@ async def on_member_remove(member: discord.Member):
         return
     wl = get_whitelist()
     if str(member.id) in wl:
-        entry = wl.pop(str(member.id))
-        set_whitelist(wl)
+        entry = wl[str(member.id)]
+        remove_from_whitelist(str(member.id))
+        new_count = whitelist_count()
         await update_whitelist_category(member.guild)
         send_webhook_embed(
             title="Member Left — Auto-Removed from Whitelist",
@@ -447,7 +486,7 @@ async def on_member_remove(member: discord.Member):
             discord_member=member,
             roblox_info=entry if isinstance(entry, dict) else None,
             override_description="Member left the server. Whitelist slot freed.",
-            wl_count=len(wl),
+            wl_count=new_count,
         )
 
 # ── Commands ──────────────────────────────────────────────────────────────────
@@ -547,14 +586,14 @@ async def whitelist_cmd(
         await ctx.send("Fetching Roblox stats...")
         stats = roblox_stats(rbx["id"])
 
-        # Firebase entry — matches the structure in your existing users node
+        # Firebase entry — same structure as the existing users array entries
         entry = {
-            "Discord":            str(member),
-            "id":                 rbx["id"],
-            "password":           password,
-            "role":               "agent",
-            "username":           rbx["name"],
-            # Extra fields used by the embed
+            "Discord":             str(member),
+            "discord_id":          str(member.id),
+            "id":                  rbx["id"],
+            "password":            password,
+            "role":                "agent",
+            "username":            rbx["name"],
             "roblox_display_name": rbx["displayName"],
             "roblox_created":      fmt_created(rbx.get("created", "")),
             "roblox_description":  rbx.get("description", "")[:500],
@@ -564,8 +603,8 @@ async def whitelist_cmd(
             "following":           stats["following"],
             "badges":              stats["badges"],
         }
-        wl[str(member.id)] = entry
-        set_whitelist(wl)
+        add_to_whitelist(entry)
+        wl = get_whitelist()  # refresh count after write
 
         role = await get_or_create_agent_role(ctx.guild)
         try:
@@ -596,8 +635,9 @@ async def whitelist_cmd(
             await ctx.send(f"{member} is not in the whitelist.")
             return
 
-        entry = wl.pop(str(member.id))
-        set_whitelist(wl)
+        entry = wl[str(member.id)]
+        remove_from_whitelist(str(member.id))
+        new_count = whitelist_count()
 
         role = discord.utils.get(ctx.guild.roles, name=AGENT_ROLE_NAME)
         if role and role in member.roles:
@@ -615,18 +655,18 @@ async def whitelist_cmd(
             roblox_info=entry if isinstance(entry, dict) else None,
             override_description="Removed from the whitelist. Agent role stripped.",
             action_by=ctx.author,
-            wl_count=len(wl),
+            wl_count=new_count,
         )
         rbx_name = entry.get("username", "?") if isinstance(entry, dict) else "?"
-        await ctx.send(f"{member} ({rbx_name}) removed. [{len(wl)}/{MAX_WHITELIST}]")
+        await ctx.send(f"{member} ({rbx_name}) removed. [{new_count}/{MAX_WHITELIST}]")
 
     # ── KICK ─────────────────────────────────────────────────────────────────
     elif action == "kick":
         wl = get_whitelist()
         was_listed = str(member.id) in wl
-        entry = wl.pop(str(member.id), {}) if was_listed else {}
+        entry = wl.get(str(member.id), {}) if was_listed else {}
         if was_listed:
-            set_whitelist(wl)
+            remove_from_whitelist(str(member.id))
 
         role = discord.utils.get(ctx.guild.roles, name=AGENT_ROLE_NAME)
         if role and role in member.roles:
@@ -642,6 +682,7 @@ async def whitelist_cmd(
             return
 
         await update_whitelist_category(ctx.guild)
+        new_count = whitelist_count()
 
         send_webhook_embed(
             title="Whitelist — Member Kicked",
@@ -653,10 +694,10 @@ async def whitelist_cmd(
                 + (" Removed from whitelist." if was_listed else " (was not whitelisted)")
             ),
             action_by=ctx.author,
-            wl_count=len(wl),
+            wl_count=new_count,
         )
         rbx_name = entry.get("username", "?") if isinstance(entry, dict) else "?"
-        await ctx.send(f"{member} ({rbx_name}) kicked. [{len(wl)}/{MAX_WHITELIST}]")
+        await ctx.send(f"{member} ({rbx_name}) kicked. [{new_count}/{MAX_WHITELIST}]")
 
     else:
         await ctx.send(f"Unknown action `{action}`. Use: add / remove / list / kick")
