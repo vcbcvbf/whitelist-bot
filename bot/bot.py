@@ -397,11 +397,15 @@ async def on_member_join(member: discord.Member):
         return
 
     if len(wl) >= MAX_WHITELIST:
+        # Server is full — ban them so they cannot loop back in
         send_webhook_embed(
             title="Join Attempt — Server Full — Banned",
             color=COLOR_BAN,
             discord_member=member,
-            override_description=f"Server is at capacity ({MAX_WHITELIST}/{MAX_WHITELIST}). Not whitelisted. Banned.",
+            override_description=(
+                f"Server is at capacity ({MAX_WHITELIST}/{MAX_WHITELIST}). "
+                "Not whitelisted. Banned until a slot opens."
+            ),
             wl_count=len(wl),
         )
         try:
@@ -415,17 +419,18 @@ async def on_member_join(member: discord.Member):
             except discord.Forbidden:
                 pass
     else:
+        # Slots available — let them stay so the owner can whitelist them
         send_webhook_embed(
-            title="Join Attempt — Not Whitelisted — Kicked",
-            color=COLOR_BAN,
+            title="New Member — Pending Whitelist",
+            color=COLOR_SYNC,
             discord_member=member,
-            override_description="Member joined but is not on the whitelist. Kicked.",
+            override_description=(
+                f"Member joined and is not yet whitelisted. "
+                f"Slots available: {MAX_WHITELIST - len(wl)}/{MAX_WHITELIST}.\n\n"
+                f"Use `!whitelist add @{member.name} RobloxUsername Password` to whitelist them."
+            ),
             wl_count=len(wl),
         )
-        try:
-            await member.kick(reason="Not whitelisted.")
-        except discord.Forbidden:
-            pass
 
 @bot.event
 async def on_member_remove(member: discord.Member):
@@ -791,6 +796,40 @@ async def rblx_lookup_cmd(ctx: commands.Context, roblox_username: str = None):
         extra_fields=extra,
     )
     await ctx.send(f"Profile card for `{rbx['name']}` sent to the webhook.")
+
+
+@bot.command(name="makeroles")
+@is_owner()
+async def makeroles(ctx: commands.Context):
+    """!makeroles — create all roles the bot needs (Agent). Safe to run multiple times."""
+    if ctx.guild.id != GUILD_ID:
+        return
+
+    created = []
+    already  = []
+
+    agent_role = discord.utils.get(ctx.guild.roles, name=AGENT_ROLE_NAME)
+    if agent_role is None:
+        try:
+            agent_role = await ctx.guild.create_role(
+                name=AGENT_ROLE_NAME,
+                color=discord.Color.from_str("#57F287"),
+                reason=f"Created by !makeroles ({ctx.author})",
+            )
+            created.append(AGENT_ROLE_NAME)
+        except discord.Forbidden:
+            await ctx.send("Missing permissions to create roles.")
+            return
+    else:
+        already.append(AGENT_ROLE_NAME)
+
+    lines = []
+    if created:
+        lines.append("Created: " + ", ".join(created))
+    if already:
+        lines.append("Already existed: " + ", ".join(already))
+
+    await ctx.send("\n".join(lines) if lines else "Nothing to do.")
 
 
 @bot.command(name="help")
