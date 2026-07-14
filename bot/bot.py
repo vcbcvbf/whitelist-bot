@@ -26,7 +26,7 @@ def roblox_lookup(username: str) -> dict | None:
     """Fetch core profile by username. Returns None if not found."""
     try:
         r = requests.post(
-            "https://users.roblox.com/v1/usernames/users",
+            "https://users.roproxy.com/v1/usernames/users",
             json={"usernames": [username], "excludeBannedUsers": False},
             timeout=10,
         )
@@ -37,7 +37,7 @@ def roblox_lookup(username: str) -> dict | None:
         user = data[0]
 
         profile = requests.get(
-            f"https://users.roblox.com/v1/users/{user['id']}",
+            f"https://users.roproxy.com/v1/users/{user['id']}",
             timeout=10,
         ).json()
 
@@ -58,12 +58,12 @@ def roblox_stats(user_id: int) -> dict:
     """
     Fetch all public Roblox stats for a user.
     Sources:
-      - friends.roblox.com  → friends / followers / following
-      - badges.roblox.com   → badge count
-      - games.roblox.com    → total visits (sum across all games)
-      - presence.roblox.com → last known game / location
+      - friends.roproxy.com  → friends / followers / following
+      - badges.roproxy.com   → badge count
+      - games.roproxy.com    → total visits (sum across all games)
+      - presence.roproxy.com → last known game / location
       - rolimons.com        → RAP, value, inventory privacy, last location
-      - inventory.roblox.com → inventory privacy fallback
+      - inventory.roproxy.com → inventory privacy fallback
     Falls back to '--' for anything unavailable.
     """
     out = {
@@ -95,9 +95,9 @@ def roblox_stats(user_id: int) -> dict:
             return {}
 
     # ── Friends / Followers / Following ──────────────────────────────────────
-    fd  = _get(f"https://friends.roblox.com/v1/users/{user_id}/friends/count")
-    flw = _get(f"https://friends.roblox.com/v1/users/{user_id}/followers/count")
-    fwg = _get(f"https://friends.roblox.com/v1/users/{user_id}/followings/count")
+    fd  = _get(f"https://friends.roproxy.com/v1/users/{user_id}/friends/count")
+    flw = _get(f"https://friends.roproxy.com/v1/users/{user_id}/followers/count")
+    fwg = _get(f"https://friends.roproxy.com/v1/users/{user_id}/followings/count")
 
     if "count" in fd:
         out["friends"]   = f"{fd['count']:,}"
@@ -107,7 +107,7 @@ def roblox_stats(user_id: int) -> dict:
         out["following"] = f"{fwg['count']:,}"
 
     # ── Badges ────────────────────────────────────────────────────────────────
-    bdg = _get(f"https://badges.roblox.com/v1/users/{user_id}/badges?limit=100&sortOrder=Desc")
+    bdg = _get(f"https://badges.roproxy.com/v1/users/{user_id}/badges?limit=100&sortOrder=Desc")
     if "data" in bdg:
         if bdg.get("nextPageCursor"):
             out["badges"] = "100+"
@@ -130,7 +130,7 @@ def roblox_stats(user_id: int) -> dict:
 
     # ── Inventory privacy fallback (if Rolimons didn't answer) ───────────────
     if out["inventory"] == "--":
-        inv = _get(f"https://inventory.roblox.com/v1/users/{user_id}/can-view-inventory")
+        inv = _get(f"https://inventory.roproxy.com/v1/users/{user_id}/can-view-inventory")
         can_view = inv.get("canView")
         if can_view is not None:
             out["inventory"] = "Public" if can_view else "Private"
@@ -140,7 +140,7 @@ def roblox_stats(user_id: int) -> dict:
     cursor = ""
     for _ in range(5):
         url = (
-            f"https://games.roblox.com/v2/users/{user_id}/games"
+            f"https://games.roproxy.com/v2/users/{user_id}/games"
             f"?accessFilter=2&limit=50&sortOrder=Desc"
             + (f"&cursor={cursor}" if cursor else "")
         )
@@ -156,7 +156,7 @@ def roblox_stats(user_id: int) -> dict:
     # ── Presence: last known game (fallback if Rolimons had nothing) ──────────
     if out["last_game"] == "--":
         pres = _post(
-            "https://presence.roblox.com/v1/presence/users",
+            "https://presence.roproxy.com/v1/presence/users",
             {"userIds": [user_id]},
         )
         presences = pres.get("userPresences", [])
@@ -171,7 +171,7 @@ def roblox_stats(user_id: int) -> dict:
 def roblox_avatar_url(user_id: int) -> str | None:
     try:
         r = requests.get(
-            f"https://thumbnails.roblox.com/v1/users/avatar-headshot"
+            f"https://thumbnails.roproxy.com/v1/users/avatar-headshot"
             f"?userIds={user_id}&size=420x420&format=Png&isCircular=false",
             timeout=8,
         )
